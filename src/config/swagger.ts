@@ -13,8 +13,14 @@ const options: swaggerJSDoc.Options = {
                 url: "/api/v1",
             },
         ],
+        components: {
+            securitySchemes: {
+                BearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+                ApiKeyAuth: { type: 'apiKey', in: 'header', name: 'x-api-key' },
+            },
+        },
     },
-    apis: ['./src/controllers/*.ts','./src/routes/*.ts','./src/models/*.ts'], // Path to the API docs
+    apis: ['./src/controllers/*.ts','./src/routes/*.ts','./src/model/*.ts'], // Path to the API docs (folder is model, not models)
 };
 
 export const swaggerSpec = swaggerJSDoc(options);
