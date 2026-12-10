@@ -1,0 +1,162 @@
+import { CookieOptions, Request, Response } from 'express';
+import { env } from '../config/env';
+import { AuthService, REFRESH_TOKEN_MS } from '../services/auth';
+import { UnauthorizedError } from '../utils/apperrors';
+
+const authService = new AuthService();
+
+const REFRESH_COOKIE = 'refreshToken';
+const refreshCookieOptions: CookieOptions = {
+  httpOnly: true, // JavaScript cannot read the cookie, so XSS cannot steal it
+  secure: env.nodeEnv === 'production', // https only in production
+  sameSite: 'strict', // localhost:4200 -> localhost:3001 counts as same-site
+  path: '/api/v1/auth', // the browser only sends it to the auth routes
+  maxAge: REFRESH_TOKEN_MS,
+};
+// clearCookie needs the same options except for maxAge
+const { maxAge: _maxAge, ...clearCookieOptions } = refreshCookieOptions;
+
+// Errors are thrown, not caught: Express 5 passes them to the error handler in app.ts
+export class AuthController {
+  /**
+   * @openapi
+   * /auth/register:
+   *   post:
+   *     summary: Register a new user
+   *     tags:
+   *       - Auth
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             $ref: '#/components/schemas/RegisterInput'
+   *     responses:
+   *       201:
+   *         description: User created
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/PublicUser'
+   *       400:
+   *         description: Validation failed
+   *       409:
+   *         description: User already exists
+   *       500:
+   *         description: Internal server error
+   */
+  register = async (req: Request, res: Response): Promise<void> => {
+    const { name, email, password } = req.body;
+    const user = await authService.register(name, email, password);
+    res.status(201).json(user);
+  };
+
+  /**
+   * @openapi
+   * /auth/login:
+   *   post:
+   *     summary: Log in. Returns an access token and sets the refreshToken cookie.
+   *     tags:
+   *       - Auth
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             $ref: '#/components/schemas/LoginInput'
+   *     responses:
+   *       200:
+   *         description: Logged in
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/TokenResponse'
+   *       400:
+   *         description: Validation failed
+   *       401:
+   *         description: Invalid credentials
+   *       500:
+   *         description: Internal server error
+   */
+  login = async (req: Request, res: Response): Promise<void> => {
+    const { email, password } = req.body;
+    const { accessToken, refreshToken } = await authService.login(email, password);
+    res.cookie(REFRESH_COOKIE, refreshToken, refreshCookieOptions);
+    res.status(200).json({ token: accessToken });
+  };
+
+  /**
+   * @openapi
+   * /auth/refresh:
+   *   post:
+   *     summary: Get a new access token using the refreshToken cookie
+   *     description: The refresh token is rotated, so a new cookie is set each time. No bearer token needed.
+   *     tags:
+   *       - Auth
+   *     responses:
+   *       200:
+   *         description: New access token
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/TokenResponse'
+   *       401:
+   *         description: Missing, invalid or expired refresh token
+   */
+  refresh = async (req: Request, res: Response): Promise<void> => {
+    const oldToken = req.cookies?.[REFRESH_COOKIE];
+    if (!oldToken) throw new UnauthorizedError('No refresh token');
+    try {
+      const { accessToken, refreshToken } = await authService.refresh(oldToken);
+      res.cookie(REFRESH_COOKIE, refreshToken, refreshCookieOptions);
+      res.status(200).json({ token: accessToken });
+    } catch (error) {
+      // The cookie is no good, so remove it before passing the error on
+      res.clearCookie(REFRESH_COOKIE, clearCookieOptions);
+      throw error;
+    }
+  };
+
+  /**
+   * @openapi
+   * /auth/logout:
+   *   post:
+   *     summary: Log out and revoke the refresh token
+   *     tags:
+   *       - Auth
+   *     responses:
+   *       204:
+   *         description: Logged out (also succeeds if already logged out)
+   */
+  logout = async (req: Request, res: Response): Promise<void> => {
+    const token = req.cookies?.[REFRESH_COOKIE];
+    if (token) await authService.logout(token);
+    res.clearCookie(REFRESH_COOKIE, clearCookieOptions);
+    res.sendStatus(204);
+  };
+
+  /**
+   * @openapi
+   * /auth/me:
+   *   get:
+   *     summary: Get the logged-in user
+   *     tags:
+   *       - Auth
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: The user the token belongs to
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/PublicUser'
+   *       401:
+   *         description: Missing, invalid or expired token
+   */
+  me = async (req: Request, res: Response): Promise<void> => {
+    // req.user was set by authenticateJWT
+    const user = await authService.getUserById(req.user!.sub);
+    res.status(200).json(user);
+  };
+}
